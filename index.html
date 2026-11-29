@@ -133,6 +133,13 @@
      path to track.html; same styling as the track/pay footers. */
   .foot-links { margin-top: 24px; font-size: 14px; }
   .foot-links a { color: var(--accent-deep); }
+  /* Info block (Nov 29, 2026 — e2e check): settled prices + phone +
+     service area on the page. No hours text here (v25 test bans it —
+     the time picker already shows the day's blocks). */
+  .info-block { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-alt); padding: 12px 14px; margin: 0 0 16px; font-size: 14.5px; }
+  .info-block .info-line { margin: 0 0 4px; }
+  .info-block .info-line:last-child { margin-bottom: 0; }
+  .info-block span { color: var(--dim); }
 </style>
 </head>
 <body>
@@ -144,6 +151,10 @@
 
   <div class="panel" id="create-panel">
     <h2>Create a Work Order</h2>
+    <div class="info-block" id="info-block">
+      <p class="info-line"><b>Diagnostic $50</b> <span>· Labor $75 · Diagnostic + labor $125 · Vent cleaning $100 ($50 with a service call) · Install $75 · Tune-up $100 + parts</span></p>
+      <p class="info-line"><b>(248) 429-9878</b> <span>· Oxford, Lake Orion, Auburn Hills, Pontiac, Lapeer and surrounding areas</span></p>
+    </div>
     <form id="wo-form" novalidate>
       <div class="grid">
         <div class="subgrid namerow">
