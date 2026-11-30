@@ -47,6 +47,12 @@
    *      Reply (opens the Google Voice thread for the order's
    *      number, built fresh by the backend every time). James
    *      pastes the copied message and taps Send in Voice.
+   *      v2.19 — contact sync failures: the fallback list the tab
+   *      could not hold loads with the orders list (same session
+   *      token) and appears only when failures exist, each with
+   *      work order / phone / error / time and a Retry control
+   *      that drains the list into the tab and re-runs the pending
+   *      rows. No section, no text when the list is empty.
    *   4. Change password, behind the gate: current + new +
    *      confirm. Forgotten password: "Forgot password?" on the
    *      gate emails a single-use 1-hour reset link to the
@@ -73,6 +79,13 @@
     if (!token || !tokenExp || Date.now() > tokenExp) token = null;
   } catch (e) { token = null; }
   var orderFilter = 'all';
+  /* Contact sync failures (v2.19): the fallback list, loaded with
+   * the orders list. null = not loaded yet; [] = loaded, empty. */
+  var lastOrders = [];
+  var syncFailures = null;
+  var syncFailuresLoading = false;
+  var syncRetrying = false;
+  var syncRetryStatus = '';
   function esc(s) {
     return String(s).replace(/[&<>"]/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
@@ -334,6 +347,7 @@
         return;
       }
       renderOrders(data.workOrders || []);
+      loadSyncFailures();
     });
   }
   function copyText(text, btn) {
@@ -358,6 +372,40 @@
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () { done(true); }, function () { copyFallback(); });
     } else { copyFallback(); }
+  }
+  /* Contact sync failures (v2.19): same session token as the orders
+   * list. Loads once with the list; the section only appears when
+   * failures exist. Error text is truncated — a full error can run
+   * long and this page shows field headers + values only. */
+  function loadSyncFailures() {
+    if (syncFailures !== null || syncFailuresLoading) return;
+    syncFailuresLoading = true;
+    jsonp(EXEC + '?action=getContactSyncLogFailures&token=' + encodeURIComponent(token), function (data) {
+      syncFailuresLoading = false;
+      if (!data || !data.ok || !data.failures) return;
+      syncFailures = data.failures;
+      /* Re-render only if the orders list is still showing — the
+       * fetch can return after James opened Change password, and
+       * re-rendering then would yank him back to the list. */
+      if (document.getElementById('change-pw-open')) renderOrders(lastOrders);
+    });
+  }
+  function syncFailuresHtml() {
+    if (!syncFailures || !syncFailures.length) return '';
+    var html = '<div class="order">'
+      + '<div class="field"><div class="lbl">Contact sync</div><div class="val">' + syncFailures.length + ' failure' + (syncFailures.length === 1 ? '' : 's') + '</div></div>';
+    for (var i = 0; i < syncFailures.length; i++) {
+      var f = syncFailures[i] || {};
+      var err = String(f.error || '');
+      if (err.length > 80) err = err.slice(0, 80) + '…';
+      html += '<div class="field"><div class="lbl">Work order</div><div class="val">' + esc(f.work_order_id || '') + '</div></div>'
+        + '<div class="field"><div class="lbl">Phone</div><div class="val">' + esc(f.phone_key || '') + '</div></div>'
+        + '<div class="field"><div class="lbl">Error</div><div class="val">' + esc(err) + '</div></div>'
+        + '<div class="field"><div class="lbl">Time</div><div class="val">' + esc(f.at || '') + '</div></div>';
+    }
+    html += '<p style="margin:10px 0 0;"><button class="btn btn-copper" type="button" id="sync-retry-btn"' + (syncRetrying ? ' disabled' : '') + '>Retry</button></p>'
+      + '</div>';
+    return html;
   }
   /* Chunked render (fix-round efficiency LOW-6): the first 25 cards
    * render now; "Show more" reveals the rest of the fetched page. */
@@ -399,7 +447,9 @@
     }
   }
   function renderOrders(orders) {
-    var html = '<p style="margin:0 0 16px;"><button class="btn btn-dark" type="button" id="change-pw-open">Change password</button> '
+    lastOrders = orders || [];
+    var html = syncFailuresHtml()
+      + '<p style="margin:0 0 16px;"><button class="btn btn-dark" type="button" id="change-pw-open">Change password</button> '
       + '<button class="btn btn-dark" type="button" id="logout-btn">Log out</button></p>'
       + '<p style="margin:0 0 16px;"><span class="dim">Filter</span> '
       + '<select id="order-filter" style="background:#171e1b;border:1px solid #33413d;border-radius:10px;color:#f2f2f2;padding:9px 12px;font-size:15px;font-family:inherit;">'
@@ -407,6 +457,7 @@
       + '<option value="open"' + (orderFilter === 'open' ? ' selected' : '') + '>Open</option>'
       + '<option value="closed"' + (orderFilter === 'closed' ? ' selected' : '') + '>Closed</option>'
       + '</select></p>';
+    if (syncRetryStatus) html += '<p class="dim" id="sync-retry-status">' + esc(syncRetryStatus) + '</p>';
     if (!orders.length) html += '<p>No work orders.</p>';
     html += '<div id="orders-list">';
     var shown = Math.min(orders.length, ORDER_CHUNK);
@@ -449,6 +500,25 @@
       if (list) list.insertAdjacentHTML('beforeend', rest);
       if (moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
       wireCopyButtons(orders);
+    });
+    var retryBtn = document.getElementById('sync-retry-btn');
+    if (retryBtn) retryBtn.addEventListener('click', function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      syncRetrying = true;
+      syncRetryStatus = 'Retrying…';
+      renderOrders(lastOrders);
+      jsonp(EXEC + '?action=retryContactSyncFailures&token=' + encodeURIComponent(token), function (data) {
+        syncRetrying = false;
+        if (!data || !data.ok) {
+          syncRetryStatus = (data && data.error) || 'Retry failed — try again.';
+          if (document.getElementById('change-pw-open')) renderOrders(lastOrders);
+          return;
+        }
+        syncRetryStatus = 'Retried — drained: ' + (data.drained || 0) + ', succeeded: ' + (data.succeeded || 0) + ', expired: ' + (data.expired || 0) + ', still pending: ' + (data.pendingNow || 0) + '.';
+        syncFailures = null;
+        if (document.getElementById('change-pw-open')) renderOrders(lastOrders);
+        loadSyncFailures();
+      });
     });
     wireCopyButtons(orders);
   }
