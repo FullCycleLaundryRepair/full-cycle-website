@@ -52,10 +52,7 @@
    *      gate emails a single-use 1-hour reset link to the
    *      business inbox; the link opens this page in reset mode
    *      (?setup=<token>), new + confirm, no current password
-   *      (the token IS the auth). The initial password is a
-   *      baked-in fallback hash in the backend — used only until
-   *      any password is set, then dead. The plaintext is never
-   *      stored anywhere.
+   *      (the token IS the auth). There is no default password: the old baked-in fallback hash was removed (fix round, H1) — login refuses until a password is set, via the reset link or directly in the editor.
    * Eva is OUT of this flow entirely — no deep link, no Open Eva
    * button, no Voice-fill role. Fingerprint is NOT feasible in
    * Apps Script (no ECDSA verify) — the password gate + the
@@ -95,6 +92,16 @@
     script.src = url + (url.indexOf('?') < 0 ? '?' : '&') + 'callback=' + cbName;
     document.head.appendChild(script);
   }
+  /* no-cors POST helper (fix-round security): state-changing admin
+   * actions must not travel in a GET URL. Apps Script sends no CORS
+   * headers, so the POST answer is opaque — the caller must verify
+   * the outcome with a follow-up JSONP GET (see each call site). */
+  function postNoCors(body) {
+    return fetch(EXEC, { method: 'POST', mode: 'no-cors', cache: 'no-store',
+      credentials: 'omit', keepalive: true,
+      headers: { 'Content-Type': 'text/plain' },  // safelisted; doPost parses the body as JSON regardless
+      body: JSON.stringify(body) });
+  }
   function sha256Hex(text) {
     /* WebCrypto (HTTPS only): the password is hashed client-side
      * and only the hex crosses the wire. */
@@ -108,29 +115,47 @@
     });
   }
   /* Confirm beacon: fires on page load, before the gate, so the
-   * confirm cannot be lost behind the password or a tap. fetch
-   * no-cors + Image fallback — the same verified pattern as the
-   * v2.3 relay. A network failure rejects; a success means the
-   * backend was REACHED (no-cors cannot read the server's answer). */
+   * confirm cannot be lost behind the password or a tap. The beacon
+   * itself (fetch no-cors / Image) can only prove the request was
+   * DISPATCHED — no-cors cannot read the server's answer, so a 4xx/5xx
+   * or a bad key used to report "Appointment confirmed." anyway
+   * (audit H4). The beacon now VERIFIES via the readable
+   * confirmDetails JSONP action (same code + token as the confirm
+   * URL, action swapped): only an appt_confirmed row in a sendable
+   * status earns 'verified'. Anything else is 'sent' (the request
+   * reached the backend, confirmation unverified) or 'failed' (the
+   * request never went out — safe to retry, Confirm is idempotent). */
   function sendConfirmBeacon(cb) {
-    if (!confirmUrl) { cb(false); return; }
+    if (!confirmUrl) { cb('failed'); return; }
     var settled = false;
-    function done(ok) { if (!settled) { settled = true; cb(ok); } }
+    var dispatched = false;
+    function done(state) { if (!settled) { settled = true; cb(state); } }
+    function verify() {
+      var detailsUrl = confirmUrl.replace(/([?&])action=confirmAppointment(&|$)/, '$1action=confirmDetails$2');
+      if (detailsUrl === confirmUrl) { done('sent'); return; }
+      var answered = false;
+      jsonp(detailsUrl, function (data) {
+        if (answered) return; answered = true;
+        if (data && data.ok && ['ready', 'pending_email', 'ready_text', 'sent'].indexOf(data.confirmStatus) >= 0) done('verified');
+        else done('sent');
+      });
+      setTimeout(function () { if (!answered) { answered = true; done('sent'); } }, 10000);
+    }
     try {
       if (typeof fetch === 'function') {
         fetch(confirmUrl, { mode: 'no-cors', cache: 'no-store', credentials: 'omit', keepalive: true })
-          .then(function () { done(true); }, function () { done(false); });
-        setTimeout(function () { done(false); }, 15000);
+          .then(function () { dispatched = true; verify(); }, function () { done('failed'); });
+        setTimeout(function () { if (!dispatched) done('failed'); }, 15000);
         return;
       }
     } catch (e) { /* fall through to the Image beacon */ }
     try {
       var img = new Image();
-      img.onload = function () { done(true); };
-      img.onerror = function () { done(false); };
+      img.onload = function () { dispatched = true; verify(); };
+      img.onerror = function () { done('failed'); };
       img.src = confirmUrl;
-      setTimeout(function () { done(false); }, 15000);
-    } catch (e2) { done(false); }
+      setTimeout(function () { if (!dispatched) done('failed'); }, 15000);
+    } catch (e2) { done('failed'); }
   }
   function showGate(confirmState) {
     show((confirmState ? '<p>' + confirmState + '</p>' : '')
@@ -168,8 +193,14 @@
     if (forgot) forgot.addEventListener('click', function (ev) {
       if (ev && ev.preventDefault) ev.preventDefault();
       document.getElementById('loginStatus').textContent = 'Sending…';
-      jsonp(EXEC + '?action=requestAdminReset', function (data) {
-        document.getElementById('loginStatus').textContent = (data && data.ok) ? 'Reset link sent.' : ((data && data.error) || 'Could not send the reset email — try again.');
+      /* Fix-round security: the reset request is a mutation, so it
+       * goes by no-cors POST. The answer is opaque, but the server
+       * always answers ok:true — show the generic message once the
+       * request has been sent. */
+      postNoCors({ action: 'requestAdminReset' }).then(function () {
+        document.getElementById('loginStatus').textContent = 'Reset link sent.';
+      }, function () {
+        document.getElementById('loginStatus').textContent = 'Could not send the reset email — try again.';
       });
     });
     pw.focus();
@@ -188,17 +219,36 @@
       var nw = document.getElementById('pw-new').value;
       var cf = document.getElementById('pw-confirm').value;
       if (!nw) { document.getElementById('setPwStatus').textContent = 'Enter a new password.'; return; }
+      if (nw.length < 12) { document.getElementById('setPwStatus').textContent = 'Password must be at least 12 characters.'; return; }
       if (nw !== cf) { document.getElementById('setPwStatus').textContent = 'Passwords do not match.'; return; }
       btn.disabled = true;
       document.getElementById('setPwStatus').textContent = 'Setting…';
       sha256Hex(nw).then(function (hash) {
-        jsonp(EXEC + '?action=adminResetSet&token=' + encodeURIComponent(setupToken) + '&hash=' + encodeURIComponent(hash), function (data) {
+        /* Fix-round security: the set is a mutation, so it goes by
+         * no-cors POST. Verify with a follow-up JSONP GET: once the
+         * token is consumed the verify fails (ok:false) — that IS
+         * the success signal. A still-valid token means the POST
+         * did not land; retry the verify up to 3x (~1.5 s apart)
+         * before concluding failure, so an in-flight POST is not
+         * misread as a failure. */
+        postNoCors({ action: 'adminResetSet', token: setupToken, hash: hash, len: nw.length }).then(function () {
+          var attempts = 0;
+          (function verifySet() {
+            jsonp(EXEC + '?action=adminResetVerify&token=' + encodeURIComponent(setupToken), function (data) {
+              if (!data || data.ok) {
+                attempts++;
+                if (attempts < 3) { setTimeout(verifySet, 1500); return; }
+                btn.disabled = false;
+                document.getElementById('setPwStatus').textContent = 'Could not set the password — try again.';
+                return;
+              }
+              btn.disabled = false;
+              showGate('Password set.');
+            });
+          })();
+        }, function () {
           btn.disabled = false;
-          if (!data || !data.ok) {
-            document.getElementById('setPwStatus').textContent = (data && data.error) || 'Could not set the password — try again.';
-            return;
-          }
-          showGate('Password set.');
+          document.getElementById('setPwStatus').textContent = 'Could not set the password — try again.';
         });
       }, function () {
         btn.disabled = false;
@@ -224,14 +274,33 @@
       var nw = document.getElementById('pw-new').value;
       var cf = document.getElementById('pw-confirm').value;
       if (!cur || !nw) { document.getElementById('changePwStatus').textContent = 'Enter the current and new passwords.'; return; }
+      if (nw.length < 12) { document.getElementById('changePwStatus').textContent = 'Password must be at least 12 characters.'; return; }
       if (nw !== cf) { document.getElementById('changePwStatus').textContent = 'Passwords do not match.'; return; }
       btn.disabled = true;
       document.getElementById('changePwStatus').textContent = 'Changing…';
       sha256Hex(cur).then(function (curHash) {
         return sha256Hex(nw).then(function (newHash) {
-          jsonp(EXEC + '?action=adminChangePassword&token=' + encodeURIComponent(token) + '&currentHash=' + encodeURIComponent(curHash) + '&newHash=' + encodeURIComponent(newHash), function (data) {
+          /* Fix-round security: the change is a mutation, so it
+           * goes by no-cors POST. Verify with a follow-up JSONP
+           * login using the NEW hash — login success is the proof
+           * the change landed. Adopt the fresh token it returns:
+           * the old token died with the password change (the
+           * server revokes pre-change sessions). */
+          postNoCors({ action: 'adminChangePassword', token: token, currentHash: curHash, newHash: newHash, len: nw.length }).then(function () {
+            jsonp(EXEC + '?action=adminLogin&hash=' + encodeURIComponent(newHash), function (data) {
+              btn.disabled = false;
+              if (!data || !data.ok) {
+                document.getElementById('changePwStatus').textContent = 'Change failed, try again.';
+                return;
+              }
+              token = data.token;
+              var exp = Date.now() + (Number(data.expiresIn) || 14400) * 1000;
+              try { sessionStorage.setItem('woAdminToken', token); sessionStorage.setItem('woAdminTokenExp', String(exp)); } catch (e) {}
+              document.getElementById('changePwStatus').textContent = 'Password changed.';
+            });
+          }, function () {
             btn.disabled = false;
-            document.getElementById('changePwStatus').textContent = (data && data.ok) ? 'Password changed.' : ((data && data.error) || 'Could not change the password — try again.');
+            document.getElementById('changePwStatus').textContent = 'Could not change the password — try again.';
           });
         });
       }, function () {
@@ -277,7 +346,8 @@
     } else { copyFallback(); }
   }
   function renderOrders(orders) {
-    var html = '<p style="margin:0 0 16px;"><button class="btn btn-dark" type="button" id="change-pw-open">Change password</button></p>';
+    var html = '<p style="margin:0 0 16px;"><button class="btn btn-dark" type="button" id="change-pw-open">Change password</button> '
+      + '<button class="btn btn-dark" type="button" id="logout-btn">Log out</button></p>';
     if (!orders.length) html += '<p>No work orders.</p>';
     for (var i = 0; i < orders.length; i++) {
       var o = orders[i];
@@ -289,19 +359,48 @@
         + '<div class="field"><div class="lbl">Customer</div><div class="val">' + esc(o.customerName || '') + '</div></div>'
         + '<div class="field"><div class="lbl">Stage</div><div class="val">' + stage + '</div></div>'
         + '<div class="field"><div class="lbl">Response</div><div class="val"><div class="draft">' + esc(o.draft || '—') + '</div></div></div>'
-        + '<p style="margin:10px 0 0;"><button class="btn btn-dark" type="button" data-copy="' + i + '">Copy</button> '
+        + '<p style="margin:10px 0 0;"><button class="btn btn-dark" type="button" data-copy="' + i + '"' + (o.draft ? '' : ' disabled') + '>Copy</button> '
         + '<a class="btn btn-copper" href="' + esc(o.threadUrl || 'https://voice.google.com/messages') + '">Reply</a></p>'
         + '</div>';
     }
     show(html);
     var changeBtn = document.getElementById('change-pw-open');
     if (changeBtn) changeBtn.addEventListener('click', function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); showChangePassword(); });
+    var logoutBtn = document.getElementById('logout-btn');
+    if (logoutBtn) logoutBtn.addEventListener('click', function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      /* Fix-round password hardening (M12): log out — ask the
+       * backend to delete the session token, then clear the
+       * local copy either way (the local clear is what logs
+       * this tab out; the server delete revokes the token). */
+      var done = function () {
+        token = null;
+        try { sessionStorage.removeItem('woAdminToken'); sessionStorage.removeItem('woAdminTokenExp'); } catch (e) {}
+        showGate(null);
+      };
+      /* Fix-round security: log out is a mutation, so it goes by
+       * no-cors POST like the other admin mutations. The answer is
+       * opaque — clear the local token either way; the local clear
+       * is what logs this tab out, the server delete revokes it. */
+      if (token) postNoCors({ action: 'adminLogout', token: token }).then(function () { done(); }, function () { done(); });
+      else done();
+    });
     var btns = box.querySelectorAll('button[data-copy]');
     for (var j = 0; j < btns.length; j++) {
       (function (b) {
         b.addEventListener('click', function () {
           var idx = Number(b.getAttribute('data-copy'));
-          copyText(orders[idx].draft || '', b);
+          var draft = orders[idx].draft || '';
+          if (!draft) {
+            /* Fix round (audit A) — an empty draft must never copy an
+             * empty string and flash "Copied ✓". The button is
+             * disabled for empty drafts; this is the belt-and-braces
+             * path if it is ever enabled. */
+            b.textContent = 'Nothing to copy';
+            setTimeout(function () { b.textContent = 'Copy'; }, 2000);
+            return;
+          }
+          copyText(draft, b);
         });
       })(btns[j]);
     }
@@ -317,10 +416,12 @@
       showSetPassword(setupToken);
     });
   } else if (confirmUrl) {
-    sendConfirmBeacon(function (ok) {
-      var state = ok ? 'Appointment confirmed.' : 'Confirmation failed — try the link again.';
+    sendConfirmBeacon(function (state) {
+      var msg = state === 'verified' ? 'Appointment confirmed.'
+        : state === 'sent' ? 'Confirmation sent — check the work-orders list.'
+        : 'Confirmation failed — try the link again.';
       if (token) loadOrders();
-      else showGate(state);
+      else showGate(msg);
     });
   } else if (token) {
     loadOrders();
