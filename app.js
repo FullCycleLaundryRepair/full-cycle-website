@@ -313,6 +313,10 @@
       applianceSerial: '', /* v22: serial no longer collected on create; stored serials on old records are untouched */
       scheduledDate: trim(d.scheduledDate),
       scheduledTime: trim(d.scheduledTime),
+      /* v2.12 (bug pass L-10) — the customer's own local date, so the
+       * server judges "past / today" against the customer's timezone,
+       * not ET, near midnight. */
+      clientToday: todayLocalISO(),
       codeSubtype: '',
       codeSource: '',
       codePropertyType: '',
@@ -385,12 +389,18 @@
         // ("9:00 AM"). Prefer the start field; else take the block start
         // from the time value (parseTimeBlock handles hyphen and en-dash
         // forms). A plain start time still works as before.
+        // Bug L7 (Nov 30, 2026): start-in-block only left a non-aligned
+        // job's second hour showing Free (9:00–11:00 AM left 10:00 AM–
+        // 12:00 PM open, server then refused DOUBLE_BOOKED) — use the
+        // same [start, end) interval-overlap test as the events branch
+        // below. parseTimeBlock gives a plain start time the +120 end
+        // (a job is a 2-hour block), so the fallback only fires when
+        // the time value itself is unparseable.
+        var jb = parseTimeBlock(j.scheduledTime || '');
         var jt = parseTimeToMinutes(j.scheduledTimeStart || '');
-        if (jt === null) {
-          var jb = parseTimeBlock(j.scheduledTime || '');
-          jt = jb ? jb.start : null;
-        }
-        if (jt !== null && jt >= blk.start && jt < blk.end) busy = true;
+        if (jt === null) jt = jb ? jb.start : null;
+        var jEnd = jb ? jb.end : null;
+        if (jt !== null && (jEnd !== null ? (jt < blk.end && jEnd > blk.start) : (jt >= blk.start && jt < blk.end))) busy = true;
       });
       events.forEach(function (e) {
         if (e.free) return;
@@ -527,11 +537,16 @@
   // backend's own displayId / creationCode / agreementToken are used as
   // returned (creationCode is null here — no code is issued from this page).
   // The Appointment Confirmation contact message is auto-sent by the
-  // backend right after the job is filed (v21): sendContactMessage for
-  // appointment_confirmation, by the customer's preferred contact method.
-  // Email flips to sent only after MailApp succeeds; a text comes back
-  // ready_text with the exact SMS body — James sends it from his phone,
-  // and it is never marked sent by the backend.
+  // backend right after the job is filed (v21): by the customer's
+  // preferred contact method. Email flips to sent only after MailApp
+  // succeeds; a text comes back ready_text with the exact SMS body —
+  // James sends it from his phone, and it is never marked sent by the
+  // backend. v2.12 (bug pass H-1): this page used to POST
+  // sendContactMessage for the same stage right after create, so
+  // every email-preference customer got the confirmation twice. No
+  // second send — the create response carries the confirmation's
+  // final status (sendStatus) and whether it went out
+  // (confirmationSent); that is the source of truth.
   function submitWorkOrder(d) {
     var err = validateForm(d);
     if (err) return Promise.resolve({ ok: false, error: err });
@@ -581,21 +596,17 @@
          before the confirmation send/render below. */
       return fillMissingCode(result, result.displayId, result.agreementToken).then(function (filled) {
         result = filled;
-        /* Auto-send the appointment confirmation now, by preferred contact.
-           A failed send does NOT fail the filing — the row stays ready and
-           the app's sendDueMessages sweep retries it. */
-        var sendBody = { action: 'sendContactMessage', workOrderId: result.displayId, stage: 'appointment_confirmation' };
-        if (CFG.WO_API_KEY) sendBody.apiKey = CFG.WO_API_KEY;
-        return global.fetch(trim(CFG.BACKEND_URL), {
-          method: 'POST', headers: { 'Content-Type': 'text/plain' },
-          body: JSON.stringify(sendBody)
-        }).then(function (r2) { return r2.json(); }).then(function (sendRes) {
-          result.sendStatus = sendRes && sendRes.status ? sendRes.status : null;
-          if (sendRes && sendRes.status === 'sent') result.confirmationMessage = 'sent by email';
-          else if (sendRes && sendRes.status === 'ready_text') result.confirmationMessage = 'text ready — James will send it from his phone';
-          else if (sendRes && sendRes.status === 'pending_email') result.confirmationMessage = 'waiting for an email address';
-          return result;
-        }).catch(function () { return result; });
+        /* v2.12 (bug pass H-1) — no second send: the confirmation is
+         * auto-sent by the backend DURING create. The create response
+         * carries its final status — use that, never POST
+         * sendContactMessage for this stage (that second send is what
+         * emailed every email-preference customer twice). */
+        result.sendStatus = res.sendStatus || null;
+        result.confirmationSent = res.confirmationSent === true;
+        if (result.sendStatus === 'sent') result.confirmationMessage = 'sent by email';
+        else if (result.sendStatus === 'ready_text') result.confirmationMessage = 'text ready — James will send it from his phone';
+        else if (result.sendStatus === 'pending_email') result.confirmationMessage = 'waiting for an email address';
+        return result;
       });
     }).catch(function (e) {
       return { ok: false, error: 'Could not reach the backend: ' + e.message + ' — nothing was sent. Your details are still on this screen; try again.' };
