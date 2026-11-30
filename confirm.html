@@ -72,6 +72,7 @@
     var tokenExp = Number(sessionStorage.getItem('woAdminTokenExp') || 0);
     if (!token || !tokenExp || Date.now() > tokenExp) token = null;
   } catch (e) { token = null; }
+  var orderFilter = 'all';
   function esc(s) {
     return String(s).replace(/[&<>"]/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
@@ -125,14 +126,25 @@
    * status earns 'verified'. Anything else is 'sent' (the request
    * reached the backend, confirmation unverified) or 'failed' (the
    * request never went out — safe to retry, Confirm is idempotent). */
+  /* Origin check (fix-round security M-1): the confirm URL comes
+   * straight from the ?confirm= query param, so only the known EXEC
+   * origin may be fetched or JSONP'd — anything else is never
+   * fetched. The allowed prefix is derived from EXEC, the single
+   * source of truth; no second copy of the URL. */
+  function confirmUrlAllowed(url) {
+    if (!url || url.indexOf(EXEC) !== 0) return false;
+    var rest = url.slice(EXEC.length);
+    return rest === '' || rest.charAt(0) === '?' || rest.charAt(0) === '&';
+  }
   function sendConfirmBeacon(cb) {
-    if (!confirmUrl) { cb('failed'); return; }
+    if (!confirmUrlAllowed(confirmUrl)) { cb('failed'); return; }
     var settled = false;
     var dispatched = false;
     function done(state) { if (!settled) { settled = true; cb(state); } }
     function verify() {
       var detailsUrl = confirmUrl.replace(/([?&])action=confirmAppointment(&|$)/, '$1action=confirmDetails$2');
       if (detailsUrl === confirmUrl) { done('sent'); return; }
+      if (!confirmUrlAllowed(detailsUrl)) { done('sent'); return; }
       var answered = false;
       jsonp(detailsUrl, function (data) {
         if (answered) return; answered = true;
@@ -312,7 +324,9 @@
   }
   function loadOrders() {
     show('<p>Loading…</p>');
-    jsonp(EXEC + '?action=adminOrders&token=' + encodeURIComponent(token), function (data) {
+    var url = EXEC + '?action=adminOrders&token=' + encodeURIComponent(token) + '&limit=50';
+    if (orderFilter === 'open' || orderFilter === 'closed') url += '&filter=' + orderFilter;
+    jsonp(url, function (data) {
       if (!data || !data.ok) {
         try { sessionStorage.removeItem('woAdminToken'); sessionStorage.removeItem('woAdminTokenExp'); } catch (e) {}
         token = null;
@@ -345,24 +359,60 @@
       navigator.clipboard.writeText(text).then(function () { done(true); }, function () { copyFallback(); });
     } else { copyFallback(); }
   }
+  /* Chunked render (fix-round efficiency LOW-6): the first 25 cards
+   * render now; "Show more" reveals the rest of the fetched page. */
+  var ORDER_CHUNK = 25;
+  function orderCardHtml(o, i) {
+    var stage = esc(o.status || '');
+    if (o.scheduledDate) stage += ' · ' + esc(o.scheduledDate) + (o.scheduledTime ? ' ' + esc(o.scheduledTime) : '');
+    if (o.confirmSent) stage += ' · confirmation sent';
+    return '<div class="order">'
+      + '<div class="field"><div class="lbl">Work order</div><div class="val">' + esc(o.code || '') + '</div></div>'
+      + '<div class="field"><div class="lbl">Customer</div><div class="val">' + esc(o.customerName || '') + '</div></div>'
+      + '<div class="field"><div class="lbl">Stage</div><div class="val">' + stage + '</div></div>'
+      + '<div class="field"><div class="lbl">Response</div><div class="val"><div class="draft">' + esc(o.draft || '—') + '</div></div></div>'
+      + '<p style="margin:10px 0 0;"><button class="btn btn-dark" type="button" data-copy="' + i + '"' + (o.draft ? '' : ' disabled') + '>Copy</button> '
+      + '<a class="btn btn-copper" href="' + esc(o.threadUrl || 'https://voice.google.com/messages') + '">Reply</a></p>'
+      + '</div>';
+  }
+  function wireCopyButtons(orders) {
+    var btns = box.querySelectorAll('button[data-copy]');
+    for (var j = 0; j < btns.length; j++) {
+      (function (b) {
+        if (b.getAttribute('data-wired')) return;
+        b.setAttribute('data-wired', '1');
+        b.addEventListener('click', function () {
+          var idx = Number(b.getAttribute('data-copy'));
+          var draft = orders[idx].draft || '';
+          if (!draft) {
+            /* Fix round (audit A) — an empty draft must never copy an
+             * empty string and flash "Copied ✓". The button is
+             * disabled for empty drafts; this is the belt-and-braces
+             * path if it is ever enabled. */
+            b.textContent = 'Nothing to copy';
+            setTimeout(function () { b.textContent = 'Copy'; }, 2000);
+            return;
+          }
+          copyText(draft, b);
+        });
+      })(btns[j]);
+    }
+  }
   function renderOrders(orders) {
     var html = '<p style="margin:0 0 16px;"><button class="btn btn-dark" type="button" id="change-pw-open">Change password</button> '
-      + '<button class="btn btn-dark" type="button" id="logout-btn">Log out</button></p>';
+      + '<button class="btn btn-dark" type="button" id="logout-btn">Log out</button></p>'
+      + '<p style="margin:0 0 16px;"><span class="dim">Filter</span> '
+      + '<select id="order-filter" style="background:#171e1b;border:1px solid #33413d;border-radius:10px;color:#f2f2f2;padding:9px 12px;font-size:15px;font-family:inherit;">'
+      + '<option value="all"' + (orderFilter === 'all' ? ' selected' : '') + '>All</option>'
+      + '<option value="open"' + (orderFilter === 'open' ? ' selected' : '') + '>Open</option>'
+      + '<option value="closed"' + (orderFilter === 'closed' ? ' selected' : '') + '>Closed</option>'
+      + '</select></p>';
     if (!orders.length) html += '<p>No work orders.</p>';
-    for (var i = 0; i < orders.length; i++) {
-      var o = orders[i];
-      var stage = esc(o.status || '');
-      if (o.scheduledDate) stage += ' · ' + esc(o.scheduledDate) + (o.scheduledTime ? ' ' + esc(o.scheduledTime) : '');
-      if (o.confirmSent) stage += ' · confirmation sent';
-      html += '<div class="order">'
-        + '<div class="field"><div class="lbl">Work order</div><div class="val">' + esc(o.code || '') + '</div></div>'
-        + '<div class="field"><div class="lbl">Customer</div><div class="val">' + esc(o.customerName || '') + '</div></div>'
-        + '<div class="field"><div class="lbl">Stage</div><div class="val">' + stage + '</div></div>'
-        + '<div class="field"><div class="lbl">Response</div><div class="val"><div class="draft">' + esc(o.draft || '—') + '</div></div></div>'
-        + '<p style="margin:10px 0 0;"><button class="btn btn-dark" type="button" data-copy="' + i + '"' + (o.draft ? '' : ' disabled') + '>Copy</button> '
-        + '<a class="btn btn-copper" href="' + esc(o.threadUrl || 'https://voice.google.com/messages') + '">Reply</a></p>'
-        + '</div>';
-    }
+    html += '<div id="orders-list">';
+    var shown = Math.min(orders.length, ORDER_CHUNK);
+    for (var i = 0; i < shown; i++) html += orderCardHtml(orders[i], i);
+    html += '</div>';
+    if (orders.length > shown) html += '<p style="margin:0 0 16px;"><button class="btn btn-dark" type="button" id="show-more-btn">Show more</button></p>';
     show(html);
     var changeBtn = document.getElementById('change-pw-open');
     if (changeBtn) changeBtn.addEventListener('click', function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); showChangePassword(); });
@@ -385,49 +435,51 @@
       if (token) postNoCors({ action: 'adminLogout', token: token }).then(function () { done(); }, function () { done(); });
       else done();
     });
-    var btns = box.querySelectorAll('button[data-copy]');
-    for (var j = 0; j < btns.length; j++) {
-      (function (b) {
-        b.addEventListener('click', function () {
-          var idx = Number(b.getAttribute('data-copy'));
-          var draft = orders[idx].draft || '';
-          if (!draft) {
-            /* Fix round (audit A) — an empty draft must never copy an
-             * empty string and flash "Copied ✓". The button is
-             * disabled for empty drafts; this is the belt-and-braces
-             * path if it is ever enabled. */
-            b.textContent = 'Nothing to copy';
-            setTimeout(function () { b.textContent = 'Copy'; }, 2000);
-            return;
-          }
-          copyText(draft, b);
-        });
-      })(btns[j]);
-    }
-  }
-  /* Reset mode (?setup=<token>) takes precedence: verify the token,
-   * then show the set-password form. The confirm beacon fires on
-   * load, before the gate: the confirm cannot be lost behind the
-   * password or a tap. Then the gate decides what the page shows. */
-  var setupToken = q.get('setup') || '';
-  if (setupToken) {
-    jsonp(EXEC + '?action=adminResetVerify&token=' + encodeURIComponent(setupToken), function (data) {
-      if (!data || !data.ok) { showGate((data && data.error) || 'Invalid or expired reset link.'); return; }
-      showSetPassword(setupToken);
+    var filterSel = document.getElementById('order-filter');
+    if (filterSel) filterSel.addEventListener('change', function () {
+      orderFilter = filterSel.value;
+      loadOrders();
     });
-  } else if (confirmUrl) {
-    sendConfirmBeacon(function (state) {
-      var msg = state === 'verified' ? 'Appointment confirmed.'
+    var moreBtn = document.getElementById('show-more-btn');
+    if (moreBtn) moreBtn.addEventListener('click', function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      var list = document.getElementById('orders-list');
+      var rest = '';
+      for (var k = ORDER_CHUNK; k < orders.length; k++) rest += orderCardHtml(orders[k], k);
+      if (list) list.insertAdjacentHTML('beforeend', rest);
+      if (moreBtn.parentNode) moreBtn.parentNode.removeChild(moreBtn);
+      wireCopyButtons(orders);
+    });
+    wireCopyButtons(orders);
+  }
+  /* The confirm beacon fires first, before any branching — a URL
+   * carrying both ?setup= and ?confirm= must not drop the confirm
+   * (fix-round bug L5). Then the gate decides what the page shows:
+   * reset mode (?setup=<token>) verifies the token and shows the
+   * set-password form; otherwise the beacon result (when a confirm
+   * URL was present) shows on the gate, or the list loads. */
+  var setupToken = q.get('setup') || '';
+  sendConfirmBeacon(function (state) {
+    var msg = null;
+    if (confirmUrl) {
+      msg = state === 'verified' ? 'Appointment confirmed.'
         : state === 'sent' ? 'Confirmation sent — check the work-orders list.'
         : 'Confirmation failed — try the link again.';
+    }
+    if (setupToken) {
+      jsonp(EXEC + '?action=adminResetVerify&token=' + encodeURIComponent(setupToken), function (data) {
+        if (!data || !data.ok) { showGate((data && data.error) || 'Invalid or expired reset link.'); return; }
+        showSetPassword(setupToken);
+      });
+    } else if (confirmUrl) {
       if (token) loadOrders();
       else showGate(msg);
-    });
-  } else if (token) {
-    loadOrders();
-  } else {
-    showGate(null);
-  }
+    } else if (token) {
+      loadOrders();
+    } else {
+      showGate(null);
+    }
+  });
 })();
 </script>
 </body>
