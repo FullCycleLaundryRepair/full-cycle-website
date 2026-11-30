@@ -3,111 +3,122 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Confirming appointment — Full Cycle Laundry Repair</title>
+<title>Work orders — Full Cycle Laundry Repair</title>
 <style>
   body { background: #0d0d0d; margin: 0; padding: 0; font-family: Arial, Helvetica, sans-serif; }
   .card { background: #141414; color: #f2f2f2; max-width: 560px; margin: 0 auto; padding: 28px 20px; font-size: 15px; line-height: 1.6; }
-  h1 { margin: 0 0 14px; font-size: 22px; }
   p { margin: 0 0 10px; }
   .dim { color: #8fa39b; font-size: 13px; }
-  .foot { background: #0d0d0d; color: #8fa39b; text-align: center; font-size: 12px; padding: 12px 16px; }
-  .draft { background: #171e1b; border: 1px solid #33413d; border-radius: 10px; padding: 14px; white-space: pre-wrap; margin: 14px 0 6px; font-size: 14px; }
+  .draft { background: #171e1b; border: 1px solid #33413d; border-radius: 10px; padding: 14px; white-space: pre-wrap; margin: 0; font-size: 14px; }
   .btn { display: inline-block; text-decoration: none; font-weight: 700; padding: 12px 20px; border-radius: 10px; margin: 6px 0 2px; }
   .btn-copper { background: #b0652f; color: #ffffff; }
   .btn-dark { background: #2e3d38; color: #f2f2f2; padding: 9px 16px; }
+  button.btn { border: 0; cursor: pointer; font-family: inherit; font-size: 15px; }
+  button.btn:disabled { opacity: 0.55; cursor: default; }
+  input.pw { width: 100%; box-sizing: border-box; background: #171e1b; border: 1px solid #33413d; border-radius: 10px; color: #f2f2f2; padding: 12px 14px; font-size: 16px; font-family: inherit; }
+  .order { border: 1px solid #33413d; border-radius: 10px; padding: 14px; margin: 0 0 16px; }
+  .field { display: flex; gap: 10px; margin: 0 0 6px; }
+  .field .lbl { color: #8fa39b; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; width: 88px; flex: none; padding-top: 3px; }
+  .field .val { flex: 1; }
 </style>
 </head>
 <body>
 <div class="card" id="msg">
-  <h1>Confirming your appointment…</h1>
-  <p>One moment.</p>
+  <p>Loading…</p>
 </div>
-<div class="card" id="fallback" style="display:none">
-  <h1>Eva didn’t open — send the text yourself</h1>
-  <p>Tap the button to copy the confirmation text and open Google Voice. It sends from your business number (248) 429-9878 — never from your personal mobile.</p>
-  <div class="draft" id="fbDraft"></div>
-  <p style="margin:14px 0 0;"><a class="btn btn-dark" id="fbCopyBtn" href="https://voice.google.com/messages">Copy text &amp; Open Google Voice</a></p>
-  <p class="dim">If the copy does not work, long-press the text above to copy it by hand.</p>
-  <p class="dim" id="fbTrack"></p>
-</div>
-<div class="foot">Full Cycle Laundry Repair &middot; (248) 429-9878</div>
 <script>
 (function () {
+  /* v2.14 — GitHub Pages admin page (James, Nov 29, 2026). Replaces
+   * the one-tap Confirm page. Admin-side only: not linked from the
+   * customer form — only the email Confirm link reaches it.
+   *   1. The confirm beacon fires on page load, before the gate,
+   *      so the confirm cannot be lost behind the password or a tap.
+   *   2. Password gate first: the page shows nothing until the
+   *      backend verifies the password and issues a short-lived
+   *      session token (sessionStorage). The password is hashed
+   *      client-side (WebCrypto SHA-256) and only the hex crosses
+   *      the wire; the server compares it against the
+   *      WO_ADMIN_PASSWORD_HASH Script Property. No secret is ever
+   *      embedded in this page. The login is a JSONP GET — Apps
+   *      Script sends no CORS headers, so a POST returning a token
+   *      would be an opaque response the page cannot read.
+   *   3. Behind the gate: the work-orders list, each order with
+   *      Copy (copies the stage message for the customer) and
+   *      Reply (opens the Google Voice thread for the order's
+   *      number, built fresh by the backend every time). James
+   *      pastes the copied message and taps Send in Voice.
+   *   4. Change password, behind the gate: current + new +
+   *      confirm. Forgotten password: "Forgot password?" on the
+   *      gate emails a single-use 1-hour reset link to the
+   *      business inbox; the link opens this page in reset mode
+   *      (?setup=<token>), new + confirm, no current password
+   *      (the token IS the auth). The initial password is a
+   *      baked-in fallback hash in the backend — used only until
+   *      any password is set, then dead. The plaintext is never
+   *      stored anywhere.
+   * Eva is OUT of this flow entirely — no deep link, no Open Eva
+   * button, no Voice-fill role. Fingerprint is NOT feasible in
+   * Apps Script (no ECDSA verify) — the password gate + the
+   * phone's own lock is the biometric step.
+   * NO-EXTRA-TEXT RULE (James, Nov 29, 2026): field headers +
+   * values + controls only — no tutorials, no how-it-works copy,
+   * no filler paragraphs. Gate screen: password field + button.
+   * Order card: work order, customer, stage, response text,
+   * Copy, Reply. */
   var EXEC = 'https://script.google.com/macros/s/AKfycbwwxlXIYS9NGec6nj1B9E2ojknETKj0XSKne0p0Lgh8X7-WDCP-RkpwL6aIaLMQihMt2A/exec';
-  var VOICE_URL = 'https://voice.google.com/messages';
   var q = new URLSearchParams(location.search);
   var confirmUrl = q.get('confirm') || '';
-  var pref = (q.get('pref') || 'text').toLowerCase();
-  var bakedEva = q.get('eva') || '';
-  var workOrder = q.get('workOrder') || '';
-  var key = q.get('key') || '';
-  var name = q.get('name') || '';
-  var when = q.get('when') || '';
-  var email = q.get('email') || '';
   var box = document.getElementById('msg');
-  var fb = document.getElementById('fallback');
-  var everHidden = false;
-  /* Relay fix (v2.3): the draft from the last openEva attempt, so the
-   * fallback can be revealed when the user comes back to this tab
-   * after Eva opened. Null until openEva runs — the email branch
-   * never sets it, so a return there reveals nothing. */
-  var pendingDraft = null;
-  var fallbackShown = false;
-  var retryWired = false;
+  var token = null;
+  try {
+    token = sessionStorage.getItem('woAdminToken');
+    var tokenExp = Number(sessionStorage.getItem('woAdminTokenExp') || 0);
+    if (!token || !tokenExp || Date.now() > tokenExp) token = null;
+  } catch (e) { token = null; }
   function esc(s) {
     return String(s).replace(/[&<>"]/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
     });
   }
-  function lineHtml() {
-    return (name || when) ? '<p>' + esc(name) + (name && when ? ', ' : '') + esc(when) + '.</p>' : '';
-  }
   function show(html) { box.innerHTML = html; }
-  function draftFromEva(evaUrl) {
-    try { return new URLSearchParams((evaUrl.split('?')[1] || '')).get('text') || ''; } catch (e) { return ''; }
+  /* JSONP helper: Apps Script sends no CORS headers, so a <script>
+   * tag is the only way the page can read a backend answer. */
+  var jsonpSeq = 0;
+  function jsonp(url, cb) {
+    var done = false;
+    var cbName = '__fclrCb' + (jsonpSeq++);
+    var script = document.createElement('script');
+    var timer = setTimeout(function () { if (!done) { done = true; cleanup(); cb(null); } }, 15000);
+    function cleanup() { try { delete window[cbName]; } catch (e) {} try { document.head.removeChild(script); } catch (e) {} }
+    window[cbName] = function (data) { if (done) return; done = true; clearTimeout(timer); cleanup(); cb(data); };
+    script.onerror = function () { if (!done) { done = true; clearTimeout(timer); cleanup(); cb(null); } };
+    script.src = url + (url.indexOf('?') < 0 ? '?' : '&') + 'callback=' + cbName;
+    document.head.appendChild(script);
   }
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) { everHidden = true; return; }
-    /* Return to the tab after the Eva attempt: the page was hidden
-     * (Eva opened and backgrounded it) and is visible again. The
-     * 4.5s timer already ran while hidden, so reveal the fallback
-     * now — draft + copy button — or a failed fill is a dead end.
-     * The relay cannot tell a failed fill from a good one; the
-     * fallback is harmless when the text already went out. */
-    if (everHidden && pendingDraft !== null) revealFallback(pendingDraft);
-  });
-  window.addEventListener('pagehide', function () { everHidden = true; });
-  /* bfcache restore (back navigation): visibilitychange may not fire,
-   * so cover the same return here. everHidden is false on a fresh
-   * load, so this is a no-op until the tab has actually been hidden. */
-  window.addEventListener('pageshow', function () {
-    if (everHidden && pendingDraft !== null) revealFallback(pendingDraft);
-  });
-
-  /* Deep Dive 4, Problem 11 — the confirmation beacon is VERIFIED
-   * before anything claims "confirmed" or "sent". The old
-   * fire-and-forget `new Image()` beacon had no onerror, no status
-   * check and no retry: if that GET failed, the page still opened
-   * Eva and still showed success while the backend still showed
-   * unconfirmed. Now: fetch (no-cors — Apps Script sends no CORS
-   * headers, so the response is opaque, but a network failure still
-   * rejects, which is the distinction that matters), with an Image
-   * fallback where fetch is unavailable. A failed beacon shows an
-   * honest "couldn't reach the backend — tap Confirm again" state
-   * with a retry button; a missing `confirm` param never prints a
-   * false "confirmed" message. The email branch only runs after the
-   * beacon succeeds, so "sent" is never asserted before the live
-   * fetch verifies the backend was reached. Limitation, stated
-   * plainly: no-cors cannot read the server's answer, so this
-   * verifies the backend was REACHED, not the MailApp send result —
-   * the server-side confirm page reports a failed email send. */
+  function sha256Hex(text) {
+    /* WebCrypto (HTTPS only): the password is hashed client-side
+     * and only the hex crosses the wire. */
+    if (!window.crypto || !crypto.subtle || !crypto.subtle.digest) return Promise.reject(new Error('WebCrypto unavailable'));
+    var buf = new TextEncoder().encode(text);
+    return crypto.subtle.digest('SHA-256', buf).then(function (hash) {
+      var hex = [];
+      var bytes = new Uint8Array(hash);
+      for (var i = 0; i < bytes.length; i++) hex.push(('0' + bytes[i].toString(16)).slice(-2));
+      return hex.join('');
+    });
+  }
+  /* Confirm beacon: fires on page load, before the gate, so the
+   * confirm cannot be lost behind the password or a tap. fetch
+   * no-cors + Image fallback — the same verified pattern as the
+   * v2.3 relay. A network failure rejects; a success means the
+   * backend was REACHED (no-cors cannot read the server's answer). */
   function sendConfirmBeacon(cb) {
-    if (!confirmUrl) { cb(false, 'missing'); return; }
+    if (!confirmUrl) { cb(false); return; }
     var settled = false;
     function done(ok) { if (!settled) { settled = true; cb(ok); } }
     try {
       if (typeof fetch === 'function') {
-        fetch(confirmUrl, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' })
+        fetch(confirmUrl, { mode: 'no-cors', cache: 'no-store', credentials: 'omit', keepalive: true })
           .then(function () { done(true); }, function () { done(false); });
         setTimeout(function () { done(false); }, 15000);
         return;
@@ -121,159 +132,200 @@
       setTimeout(function () { done(false); }, 15000);
     } catch (e2) { done(false); }
   }
-
-  function showMissingConfirm() {
-    show('<h1>Confirmation link incomplete</h1>' + lineHtml()
-      + '<p>This confirmation link is missing its confirmation — nothing was confirmed and nothing was sent. Please open the Confirm link from your newest work order email again.</p>'
-      + (workOrder ? '<p class="dim">Track the work order here: <a style="color:#f2f2f2" href="https://fullcyclelaundryrepair.github.io/full-cycle-website/track.html?workOrder=' + encodeURIComponent(workOrder) + '">work order ' + esc(workOrder) + '</a>.</p>' : ''));
-  }
-
-  function showConfirmError() {
-    show('<h1>Couldn\u2019t reach the backend</h1>' + lineHtml()
-      + '<p>Your appointment was <b>not</b> confirmed yet — the confirmation could not reach the backend. Tap Confirm again.</p>'
-      + '<p style="margin:14px 0 0;"><a class="btn btn-copper" id="confirm-retry-btn" href="#">Tap to confirm again</a></p>');
-    /* Wire the retry once: a second failure re-shows this state and
-     * must not stack a second listener (two beacons, two auto-opens). */
-    if (!retryWired) {
-      var rb = document.getElementById('confirm-retry-btn');
-      if (rb && rb.addEventListener) { retryWired = true; rb.addEventListener('click', function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); attemptConfirm(); }); }
+  function showGate(confirmState) {
+    show((confirmState ? '<p>' + confirmState + '</p>' : '')
+      + '<p><input class="pw" id="pw" type="password" autocomplete="current-password" placeholder="Password"></p>'
+      + '<p style="margin:14px 0 0;"><button class="btn btn-copper" id="login-btn" type="button">Log in</button></p>'
+      + '<p style="margin:10px 0 0;"><a href="#" id="forgot-link" class="dim">Forgot password?</a></p>'
+      + '<p class="dim" id="loginStatus"></p>');
+    var pw = document.getElementById('pw');
+    var btn = document.getElementById('login-btn');
+    function attempt() {
+      var val = pw.value;
+      if (!val) { document.getElementById('loginStatus').textContent = 'Enter the password.'; return; }
+      btn.disabled = true;
+      document.getElementById('loginStatus').textContent = 'Checking…';
+      sha256Hex(val).then(function (hash) {
+        jsonp(EXEC + '?action=adminLogin&hash=' + encodeURIComponent(hash), function (data) {
+          btn.disabled = false;
+          if (!data || !data.ok) {
+            document.getElementById('loginStatus').textContent = (data && data.error) || 'Could not reach the backend — try again.';
+            return;
+          }
+          token = data.token;
+          var exp = Date.now() + (Number(data.expiresIn) || 14400) * 1000;
+          try { sessionStorage.setItem('woAdminToken', token); sessionStorage.setItem('woAdminTokenExp', String(exp)); } catch (e) {}
+          loadOrders();
+        });
+      }, function () {
+        btn.disabled = false;
+        document.getElementById('loginStatus').textContent = 'Needs a secure (https) connection.';
+      });
     }
+    btn.addEventListener('click', function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); attempt(); });
+    pw.addEventListener('keydown', function (ev) { if (ev && ev.key === 'Enter') { ev.preventDefault(); attempt(); } });
+    var forgot = document.getElementById('forgot-link');
+    if (forgot) forgot.addEventListener('click', function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      document.getElementById('loginStatus').textContent = 'Sending…';
+      jsonp(EXEC + '?action=requestAdminReset', function (data) {
+        document.getElementById('loginStatus').textContent = (data && data.ok) ? 'Reset link sent.' : ((data && data.error) || 'Could not send the reset email — try again.');
+      });
+    });
+    pw.focus();
   }
-
-  function attemptConfirm() {
-    show('<h1>Confirming your appointment…</h1><p>One moment.</p>');
-    sendConfirmBeacon(function (ok, why) {
-      if (why === 'missing' || !confirmUrl) { showMissingConfirm(); return; }
-      if (!ok) { showConfirmError(); return; }
-      runBranch();
+  /* Reset mode (?setup=<token>): single-use 1-hour token from the
+   * reset email. New + confirm only — the token is the auth, so no
+   * current password. Success returns to the gate. */
+  function showSetPassword(setupToken) {
+    show('<p><input class="pw" id="pw-new" type="password" autocomplete="new-password" placeholder="New password"></p>'
+      + '<p><input class="pw" id="pw-confirm" type="password" autocomplete="new-password" placeholder="Confirm password"></p>'
+      + '<p style="margin:14px 0 0;"><button class="btn btn-copper" id="set-pw-btn" type="button">Set password</button></p>'
+      + '<p class="dim" id="setPwStatus"></p>');
+    var btn = document.getElementById('set-pw-btn');
+    btn.addEventListener('click', function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      var nw = document.getElementById('pw-new').value;
+      var cf = document.getElementById('pw-confirm').value;
+      if (!nw) { document.getElementById('setPwStatus').textContent = 'Enter a new password.'; return; }
+      if (nw !== cf) { document.getElementById('setPwStatus').textContent = 'Passwords do not match.'; return; }
+      btn.disabled = true;
+      document.getElementById('setPwStatus').textContent = 'Setting…';
+      sha256Hex(nw).then(function (hash) {
+        jsonp(EXEC + '?action=adminResetSet&token=' + encodeURIComponent(setupToken) + '&hash=' + encodeURIComponent(hash), function (data) {
+          btn.disabled = false;
+          if (!data || !data.ok) {
+            document.getElementById('setPwStatus').textContent = (data && data.error) || 'Could not set the password — try again.';
+            return;
+          }
+          showGate('Password set.');
+        });
+      }, function () {
+        btn.disabled = false;
+        document.getElementById('setPwStatus').textContent = 'Needs a secure (https) connection.';
+      });
+    });
+    document.getElementById('pw-new').focus();
+  }
+  /* Change password, behind the gate: current + new + confirm.
+   * Both passwords are hashed client-side; only hashes cross. */
+  function showChangePassword() {
+    show('<p><input class="pw" id="pw-current" type="password" autocomplete="current-password" placeholder="Current password"></p>'
+      + '<p><input class="pw" id="pw-new" type="password" autocomplete="new-password" placeholder="New password"></p>'
+      + '<p><input class="pw" id="pw-confirm" type="password" autocomplete="new-password" placeholder="Confirm password"></p>'
+      + '<p style="margin:14px 0 0;"><button class="btn btn-copper" id="change-pw-btn" type="button">Change password</button> '
+      + '<button class="btn btn-dark" id="change-pw-back" type="button">Back</button></p>'
+      + '<p class="dim" id="changePwStatus"></p>');
+    document.getElementById('change-pw-back').addEventListener('click', function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); loadOrders(); });
+    var btn = document.getElementById('change-pw-btn');
+    btn.addEventListener('click', function (ev) {
+      if (ev && ev.preventDefault) ev.preventDefault();
+      var cur = document.getElementById('pw-current').value;
+      var nw = document.getElementById('pw-new').value;
+      var cf = document.getElementById('pw-confirm').value;
+      if (!cur || !nw) { document.getElementById('changePwStatus').textContent = 'Enter the current and new passwords.'; return; }
+      if (nw !== cf) { document.getElementById('changePwStatus').textContent = 'Passwords do not match.'; return; }
+      btn.disabled = true;
+      document.getElementById('changePwStatus').textContent = 'Changing…';
+      sha256Hex(cur).then(function (curHash) {
+        return sha256Hex(nw).then(function (newHash) {
+          jsonp(EXEC + '?action=adminChangePassword&token=' + encodeURIComponent(token) + '&currentHash=' + encodeURIComponent(curHash) + '&newHash=' + encodeURIComponent(newHash), function (data) {
+            btn.disabled = false;
+            document.getElementById('changePwStatus').textContent = (data && data.ok) ? 'Password changed.' : ((data && data.error) || 'Could not change the password — try again.');
+          });
+        });
+      }, function () {
+        btn.disabled = false;
+        document.getElementById('changePwStatus').textContent = 'Needs a secure (https) connection.';
+      });
+    });
+    document.getElementById('pw-current').focus();
+  }
+  function loadOrders() {
+    show('<p>Loading…</p>');
+    jsonp(EXEC + '?action=adminOrders&token=' + encodeURIComponent(token), function (data) {
+      if (!data || !data.ok) {
+        try { sessionStorage.removeItem('woAdminToken'); sessionStorage.removeItem('woAdminTokenExp'); } catch (e) {}
+        token = null;
+        showGate((data && data.error) || 'Could not load work orders — log in again.');
+        return;
+      }
+      renderOrders(data.workOrders || []);
     });
   }
-
-  /* Live details (v1.9, deep dive 3 Problem 9): the relay link bakes
-   * the draft + eva:// URL at email-build time, so after a
-   * reschedule an old email's link carries stale details. Re-fetch
-   * them live via JSONP — Apps Script sends no CORS headers, so a
-   * plain fetch cannot read the answer, but a <script> tag can.
-   * cb(null) on timeout/error; the caller falls back to the baked
-   * params, so a slow or failed fetch never blocks the auto-open. */
-  function liveDetails(timeoutMs, cb) {
-    var done = false;
-    var script = document.createElement('script');
-    var timer = setTimeout(function () { if (!done) { done = true; cb(null); } }, timeoutMs);
-    window.__fclrDetails = function (data) {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      try { document.head.removeChild(script); } catch (e) {}
-      cb(data);
-    };
-    script.onerror = function () { if (!done) { done = true; clearTimeout(timer); cb(null); } };
-    script.src = EXEC + '?action=confirmDetails&workOrder=' + encodeURIComponent(workOrder)
-      + '&key=' + encodeURIComponent(key) + '&callback=__fclrDetails';
-    document.head.appendChild(script);
-  }
-
-  function revealFallback(draft) {
-    /* Idempotent: the 4.5s timer and the return-to-tab handler can
-     * both fire for the same attempt — never wire the copy button
-     * twice. */
-    if (fallbackShown) return;
-    fallbackShown = true;
-    if (draft) {
-      document.getElementById('fbDraft').textContent = draft;
-      document.getElementById('fbTrack').textContent = '';
-      var btn = document.getElementById('fbCopyBtn');
-      btn.addEventListener('click', function (ev) {
-        var go = function () { window.location.href = VOICE_URL; };
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          ev.preventDefault();
-          navigator.clipboard.writeText(draft).then(go, function () { go(); });
-        } else {
-          try {
-            var ta = document.createElement('textarea');
-            ta.value = draft;
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-          } catch (e) {}
-          ev.preventDefault();
-          go();
-        }
-      });
-    } else {
-      document.getElementById('fbDraft').textContent = 'The confirmation text could not be loaded. Open the work order to see it.';
-      document.getElementById('fbTrack').innerHTML = workOrder
-        ? 'Track it here: <a style="color:#f2f2f2" href="https://fullcyclelaundryrepair.github.io/full-cycle-website/track.html?workOrder=' + encodeURIComponent(workOrder) + '">work order ' + esc(workOrder) + '</a>.'
-        : '';
+  function copyText(text, btn) {
+    function done(ok) {
+      if (btn) {
+        btn.textContent = ok ? 'Copied ✓' : 'Copy failed';
+        setTimeout(function () { btn.textContent = 'Copy'; }, 2000);
+      }
     }
-    fb.style.display = 'block';
+    function copyFallback() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        document.body.removeChild(ta);
+        done(!!ok);
+      } catch (e) { done(false); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { copyFallback(); });
+    } else { copyFallback(); }
   }
-
-  function openEva(evaUrl, draft) {
-    pendingDraft = draft;
-    show('<h1>Opening Eva…</h1>' + lineHtml()
-      + '<p>Eva is opening with your confirmation text ready — you just tap Send.</p>'
-      + '<p class="dim">If Eva doesn\u2019t open, the text to send will appear below.</p>');
-    setTimeout(function () { window.location.replace(evaUrl); }, 500);
-    /* Fallback (v1.9, deep dive 3 Problem 12): if the page is still
-     * visible a few seconds after the nav attempt — and was never
-     * hidden, which is what happens when Eva opens and backgrounds
-     * this tab — the auto-open failed, so reveal the draft + copy
-     * button below. This is fallback-only: it never shows on the
-     * happy path. */
-    setTimeout(function () {
-      if (!everHidden && document.visibilityState === 'visible') revealFallback(draft);
-    }, 4500);
-  }
-
-  /* The branch below only runs after the beacon verified the backend
-   * was reached (attemptConfirm above) — nothing here claims
-   * "confirmed" or "sent" on a failed or missing beacon.
-   * Texts S1 (Nov 14 checker): branch on the LIVE pref from
-   * confirmDetails when it arrives, not the baked `pref` param — a
-   * customer can flip preferredContact after the email was built,
-   * and the backend already acted on the live pref. Baked `pref`
-   * stays the fallback when the live fetch times out, so a pref
-   * flip can no longer double-confirm (text + email) or print a
-   * false "sent" line. One live fetch, 2.5s cap, then branch. */
-  function runBranch() {
-    try {
-      liveDetails(2500, function (d) {
-        var livePref = (d && d.ok && d.pref) ? String(d.pref).toLowerCase() : pref;
-        if (d && d.ok) { name = d.name || name; when = d.when || when; email = d.email || email; }
-        if (livePref === 'email') {
-          show('<h1>Appointment confirmed</h1>' + lineHtml()
-            + '<p>The confirmation email has been sent to ' + esc(email) + '.</p>');
-          /* Email branch: no navigation, no pendingDraft — a return
-           * to this tab reveals no fallback. */
-        } else if ((d && d.ok && d.evaUrl) || bakedEva) {
-          /* Fresh eva:// URL + draft when they arrived in time,
-           * baked params otherwise — the auto-open fires either
-           * way, inside the tap's activation window. The live URL
-           * can be the ONLY eva:// source: a baked email link
-           * carries no `eva` param, so a flip to text must still
-           * open Eva from the live details. */
-          var evaUrl = (d && d.ok && d.evaUrl) ? d.evaUrl : bakedEva;
-          var draft = (d && d.ok && d.draft) ? d.draft : draftFromEva(bakedEva);
-          openEva(evaUrl, draft);
-        } else {
-          show('<h1>Appointment confirmed</h1>' + lineHtml()
-            + '<p>The confirmation is recorded on the work order.</p>');
-        }
-      });
-    } catch (e) {
-      show('<h1>Appointment confirmed</h1>' + lineHtml()
-        + '<p>The confirmation is recorded on the work order.</p>');
+  function renderOrders(orders) {
+    var html = '<p style="margin:0 0 16px;"><button class="btn btn-dark" type="button" id="change-pw-open">Change password</button></p>';
+    if (!orders.length) html += '<p>No work orders.</p>';
+    for (var i = 0; i < orders.length; i++) {
+      var o = orders[i];
+      var stage = esc(o.status || '');
+      if (o.scheduledDate) stage += ' · ' + esc(o.scheduledDate) + (o.scheduledTime ? ' ' + esc(o.scheduledTime) : '');
+      if (o.confirmSent) stage += ' · confirmation sent';
+      html += '<div class="order">'
+        + '<div class="field"><div class="lbl">Work order</div><div class="val">' + esc(o.code || '') + '</div></div>'
+        + '<div class="field"><div class="lbl">Customer</div><div class="val">' + esc(o.customerName || '') + '</div></div>'
+        + '<div class="field"><div class="lbl">Stage</div><div class="val">' + stage + '</div></div>'
+        + '<div class="field"><div class="lbl">Response</div><div class="val"><div class="draft">' + esc(o.draft || '—') + '</div></div></div>'
+        + '<p style="margin:10px 0 0;"><button class="btn btn-dark" type="button" data-copy="' + i + '">Copy</button> '
+        + '<a class="btn btn-copper" href="' + esc(o.threadUrl || 'https://voice.google.com/messages') + '">Reply</a></p>'
+        + '</div>';
+    }
+    show(html);
+    var changeBtn = document.getElementById('change-pw-open');
+    if (changeBtn) changeBtn.addEventListener('click', function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); showChangePassword(); });
+    var btns = box.querySelectorAll('button[data-copy]');
+    for (var j = 0; j < btns.length; j++) {
+      (function (b) {
+        b.addEventListener('click', function () {
+          var idx = Number(b.getAttribute('data-copy'));
+          copyText(orders[idx].draft || '', b);
+        });
+      })(btns[j]);
     }
   }
-
-  if (!confirmUrl) {
-    /* No confirm param at all: never print a false "confirmed"
-     * message for a confirmation that never happened (Problem 11). */
-    showMissingConfirm();
+  /* Reset mode (?setup=<token>) takes precedence: verify the token,
+   * then show the set-password form. The confirm beacon fires on
+   * load, before the gate: the confirm cannot be lost behind the
+   * password or a tap. Then the gate decides what the page shows. */
+  var setupToken = q.get('setup') || '';
+  if (setupToken) {
+    jsonp(EXEC + '?action=adminResetVerify&token=' + encodeURIComponent(setupToken), function (data) {
+      if (!data || !data.ok) { showGate((data && data.error) || 'Invalid or expired reset link.'); return; }
+      showSetPassword(setupToken);
+    });
+  } else if (confirmUrl) {
+    sendConfirmBeacon(function (ok) {
+      var state = ok ? 'Appointment confirmed.' : 'Confirmation failed — try the link again.';
+      if (token) loadOrders();
+      else showGate(state);
+    });
+  } else if (token) {
+    loadOrders();
   } else {
-    attemptConfirm();
+    showGate(null);
   }
 })();
 </script>
