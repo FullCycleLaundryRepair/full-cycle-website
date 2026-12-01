@@ -68,9 +68,13 @@
     /* v2.1 — the frozen billed total wins when a bill went out (Deep Dive
      * 3, Problem 10): the balance is the billed total minus paid, never
      * a live recompute after parts changed. Otherwise the bill formula
-     * over the current services + parts. */
+     * over the current services + parts. v2.12 (bug pass L-6 / data
+     * pass L14): the unbilled total is the bill formula (bt.totalCents)
+     * — the old code added tax + fee to wo.totalCents, which carries
+     * the estimate total INCLUDING urgency, so a job with an urgency
+     * charge showed a higher total here than the backend bills. */
     var billed = num(wo.billedTotalCents) > 0;
-    var total = billed ? num(wo.billedTotalCents) : num(wo.totalCents) + bt.taxCents + bt.squareFeeCents;
+    var total = billed ? num(wo.billedTotalCents) : bt.totalCents;
     /* Deep Dive 4, Problem 19 — when billed, the services/parts split
      * comes from the frozen billedLines (mirror of the backend's
      * woBillBalance), not the live totals: a part added after billing
@@ -154,9 +158,19 @@
   function diagnosisHtml(wo) {
     if (!wo.diagnosis) return '<p class="empty-note">No diagnostic report yet.</p>';
     var t = totalsFor(wo);
+    /* v2.12 (data pass M5) — when a bill went out, the rows come from
+     * the FROZEN billedLines, not the live services/parts: a part
+     * added after billing used to appear in the table while the
+     * frozen total did not include it. totalsFor already splits the
+     * frozen total, so rows and totals now agree. */
+    var services = wo.services || [], parts = wo.parts || [];
+    if (wo.billedLines) {
+      services = (wo.billedLines.services || []).map(function (sv) { return { description: sv.description, priceCents: sv.priceCents }; });
+      parts = (wo.billedLines.parts || []).map(function (pp) { return { name: pp.name, qty: pp.qty, unitPriceCents: pp.unitPriceCents }; });
+    }
     var rows = '';
-    (wo.services || []).forEach(function (sv) { rows += '<tr><td>' + esc(sv.description) + '</td><td>' + money(sv.priceCents) + '</td></tr>'; });
-    (wo.parts || []).forEach(function (pp) { rows += '<tr><td>' + esc(pp.name) + (pp.qty > 1 ? ' \u00d7' + pp.qty : '') + '</td><td>' + money(num(pp.qty, 1) * num(pp.unitPriceCents)) + '</td></tr>'; });
+    services.forEach(function (sv) { rows += '<tr><td>' + esc(sv.description) + '</td><td>' + money(sv.priceCents) + '</td></tr>'; });
+    parts.forEach(function (pp) { rows += '<tr><td>' + esc(pp.name) + (pp.qty > 1 ? ' \u00d7' + pp.qty : '') + '</td><td>' + money(num(pp.qty, 1) * num(pp.unitPriceCents)) + '</td></tr>'; });
     var approval = wo.diagnosisApproved ? 'Approved' : 'Awaiting approval';
     return '<p>' + esc(wo.diagnosis) + '</p>'
       + (rows ? '<table class="rows"><thead><tr><th>Item</th><th>Price</th></tr></thead><tbody>' + rows + '</tbody></table>' : '')
@@ -183,6 +197,20 @@
     return '<p>' + esc(wo.notes) + '</p>';
   }
 
+  // Timeline (v2.21) — the same eight headers as the calendar event,
+  // in the same order, filled/unfilled exactly as the event, read
+  // from the same tab data (wo.timeline, served by getWorkOrder).
+  // Headers + values only. An unfilled header is bare — no dash,
+  // no placeholder (spec §1; fix round 1, Steward M1).
+  function timelineHtml(wo) {
+    var tl = wo ? wo.timeline : null;
+    if (!tl || !tl.headers || !tl.headers.length) return '<p class="empty-note">No timeline yet.</p>';
+    return tl.headers.map(function (h) {
+      var body = (h.lines || []).map(function (ln) { return esc(ln); }).join('<br>');
+      return '<div class="detail"><div class="k">' + esc(h.header) + '</div><div class="v">' + body + '</div></div>';
+    }).join('');
+  }
+
   function render(wo) {
     var code = wo.workOrderCode || wo.creationCode || '';
     setText('track-wo', 'Work Order #' + code);
@@ -191,6 +219,7 @@
     setText('track-problem', wo.problem || '—');
     setText('track-when', (wo.scheduledDateDisplay || wo.scheduledDate || '—') + (wo.scheduledTime ? ' at ' + wo.scheduledTime : ''));
     setText('track-appliance', [wo.applianceBrand, wo.applianceModel].filter(function (x) { return x; }).join(' ') || '—');
+    var tl = $('track-timeline'); if (tl) tl.innerHTML = timelineHtml(wo);
     var dg = $('track-diagnosis'); if (dg) dg.innerHTML = diagnosisHtml(wo);
     var ph = $('track-photos'); if (ph) ph.innerHTML = photosHtml(wo);
     var nt = $('track-notes'); if (nt) nt.innerHTML = notesHtml(wo);
@@ -250,5 +279,5 @@
     });
   }
 
-  global.FCTrack = { normalizeCode: normalizeCode, money: money, statusLabel: statusLabel, totalsFor: totalsFor, billTotals: billTotals, payStage: payStage, diagnosisHtml: diagnosisHtml, photosHtml: photosHtml, notesHtml: notesHtml };
+  global.FCTrack = { normalizeCode: normalizeCode, money: money, statusLabel: statusLabel, totalsFor: totalsFor, billTotals: billTotals, payStage: payStage, diagnosisHtml: diagnosisHtml, photosHtml: photosHtml, notesHtml: notesHtml, timelineHtml: timelineHtml };
 })(typeof window !== 'undefined' ? window : global);
